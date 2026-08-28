@@ -6,6 +6,7 @@ importScripts("local_storage.js");
 
 const removedTabs = new Set();
 const newTabs = new Set();
+let isStartingUp = true;
 
 
 /**
@@ -234,6 +235,7 @@ async function notFoundWindow(tab, rule, urlsToGroup) {
  * Add a listener for tab update events
  */
 chrome.tabs.onUpdated.addListener(async function(tabId, changeInfo, tab) {
+  if (isStartingUp) return;
   let ts = Date.now();
   let alwaysGroup = await getObjectFromLocalStorage("alwaysGroup");
   alwaysGroup = !!alwaysGroup;
@@ -357,6 +359,7 @@ chrome.tabs.onUpdated.addListener(async function(tabId, changeInfo, tab) {
 });
 
 chrome.tabs.onCreated.addListener(async function(tab) {
+  if (isStartingUp) return;
   let alwaysGroup = await getObjectFromLocalStorage("alwaysGroup");
   alwaysGroup = !!alwaysGroup;
   if (alwaysGroup) {
@@ -553,15 +556,13 @@ function focusTab(tab) {
   });
 }
 
-async function startup(){
+async function startup() {
   console.log("startup");
 
   //what was the previous state of alwaysGroup?
   let originalAlwaysGroup = await getObjectFromLocalStorage("alwaysGroup");
   originalAlwaysGroup = !!originalAlwaysGroup; //ensure it is a boolean
-  console.log("Original alwaysGroup:");
-  console.log(originalAlwaysGroup);
-
+  console.log("Original alwaysGroup: " + originalAlwaysGroup);
 
   //disable grouping for now
   await saveObjectInLocalStorage("alwaysGroup", false);
@@ -569,41 +570,45 @@ async function startup(){
   //get the set of domains to group
   const urlsToGroup = await getObjectFromLocalStorage("urlsToGroup");
 
-  for (let i = 0; i < urlsToGroup.length; i++) {
-    let urlToGroup = urlsToGroup[i];
-    console.log(urlToGroup);
-    console.log({url:urlToGroup.urlPattern});
+  if (urlsToGroup && urlsToGroup.length > 0) {
+    // Get all tabs once to avoid repeated queries and handle non-standard patterns
+    const allTabs = await new Promise(resolve => chrome.tabs.query({}, resolve));
+    console.log("startup: allTabs count: " + allTabs.length);
 
-    //see if we already have a window that matches and assign it to the group
-    chrome.tabs.query({url:urlToGroup.urlPattern}, async function(foundTabs) {
-      //count the window IDs for each found tab. Window with greatest frequency becomes the new group window
-      console.log("startup: urlPattern: " + urlToGroup.urlPattern + " foundTabs: " + JSON.stringify(foundTabs));
+    for (let i = 0; i < urlsToGroup.length; i++) {
+      let urlToGroup = urlsToGroup[i];
       let winMap = new Map();
-      for (let j = 0; j < foundTabs.length; j++) {
-        let foundTab = foundTabs[j];
-        let count = winMap.get(foundTab.windowId);
-        count = (count) ? count : 0;
-        winMap.set(foundTab.windowId, count+1);
-      }
-      let winMapSorted = new Map([...winMap.entries()].sort((a, b) => b[1] - a[1]));
-      let foundWindowId = winMapSorted.keys().next().value;
-      urlToGroup.window = foundWindowId;
-      console.log("sorted. foundWindowId: " + foundWindowId);
 
-      urlsToGroup[i] = urlToGroup;
-      console.log("NEW urlsToGroup: ");
-      console.log(urlsToGroup);
-      await saveObjectInLocalStorage("urlsToGroup", urlsToGroup);
-    });
+      // Find tabs matching the pattern
+      const matchingTabs = allTabs.filter(tab => matchRuleShort(tab.url, urlToGroup.urlPattern));
+      console.log("startup: urlPattern: " + urlToGroup.urlPattern + " matchingTabs: " + matchingTabs.length);
+
+      if (matchingTabs.length > 0) {
+        for (let j = 0; j < matchingTabs.length; j++) {
+          let tab = matchingTabs[j];
+          let count = winMap.get(tab.windowId) || 0;
+          winMap.set(tab.windowId, count + 1);
+        }
+
+        let winMapSorted = [...winMap.entries()].sort((a, b) => b[1] - a[1]);
+        let foundWindowId = winMapSorted[0][0];
+        urlToGroup.window = foundWindowId;
+        console.log("sorted. foundWindowId: " + foundWindowId);
+      }
+    }
+
+    console.log("NEW urlsToGroup: ", urlsToGroup);
+    await saveObjectInLocalStorage("urlsToGroup", urlsToGroup);
   }
 
   //make sure it worked
   const finalUrlsToGroup = await getObjectFromLocalStorage("urlsToGroup");
-  console.log("FINAL urlsToGroup: ");
-  console.log(finalUrlsToGroup);
+  console.log("FINAL urlsToGroup: ", finalUrlsToGroup);
 
   //set alwaysGroup back to its original state
   await saveObjectInLocalStorage("alwaysGroup", originalAlwaysGroup);
+
+  isStartingUp = false;
 }
 
 /**
