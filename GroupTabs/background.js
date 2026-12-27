@@ -236,6 +236,10 @@ async function notFoundWindow(tab, rule, urlsToGroup) {
  */
 chrome.tabs.onUpdated.addListener(async function(tabId, changeInfo, tab) {
   if (isStartingUp) return;
+  if (tab.pinned) {
+    newTabs.delete(tabId);
+    return;
+  }
   let ts = Date.now();
   let alwaysGroup = await getObjectFromLocalStorage("alwaysGroup");
   alwaysGroup = !!alwaysGroup;
@@ -298,7 +302,20 @@ chrome.tabs.onUpdated.addListener(async function(tabId, changeInfo, tab) {
             console.log("chrome.tabs.query() params: " + searchUrl + " (" + ts + ")");
             chrome.tabs.query({"url": searchUrl, "windowId": foundWindow.id}, function (tabs) {
               console.log("chrome.tabs.query() result: (" + tabs.length + ")" + JSON.stringify(tabs) + " (" + ts + ")");
-              tabs = tabs.filter(t => t.id !== tab.id);  //filter out the tab that is being updated
+              // Keep an exact pinned match in place and discard only the new duplicate.
+              const pinned = tabs.find(t => t.pinned && t.id !== tab.id && t.url === unwrappedUrl.href);
+              if (pinned) {
+                // The new tab may have been pinned, closed or handled while the query ran.
+                if (!newTabs.delete(tab.id)) return;
+                focusTab(pinned);
+                chrome.tabs.reload(pinned.id);
+                chrome.tabs.remove(tab.id);
+                return;
+              }
+
+              // The wildcard also matches different paths, queries and fragments.
+              // Never replace a pinned tab just because it matched the prefix.
+              tabs = tabs.filter(t => t.id !== tab.id && !t.pinned);
               console.log("chrome.tabs.query() filter result: (" + tabs.length + ")" + JSON.stringify(tabs) + " (" + ts + ")");
 
               //existing tabs found with same URL
@@ -371,6 +388,7 @@ chrome.tabs.onRemoved.addListener(function(tabId) {
   let ts = Date.now();
   console.log("chrome.tabs.onRemoved: tabId: " + tabId + " (" + ts + ")");
   removedTabs.delete(tabId);
+  newTabs.delete(tabId);
 
   // Remove the closed tab's ID from the history
   tabHistory = tabHistory.filter(id => id !== tabId);
